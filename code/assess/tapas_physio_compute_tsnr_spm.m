@@ -1,11 +1,57 @@
 function [tSnrImage, fileTsnr, tSnrRatioImage, fileTsnrRatio] = ...
-    tapas_physio_compute_tsnr_spm(SPM, iC, iCForRatio, doInvert, doSaveNewContrasts)
+    tapas_physio_compute_tsnr_spm(SPM, iC, iCForRatio, doInvert, doSaveNewContrasts, method)
 % Computes temporal SNR image after correcting for a contrast
 % from SPM general linear model
 %
-%   tSnrImage = compute_tsnr_spm(input)
+%   [image, file, ratio, ratioFile] = tapas_physio_compute_tsnr_spm( ...
+%       SPM, iC, iCForRatio, doInvert, doSaveNewContrasts, method)
 %
-%   This function executes the following steps:
+% METHODS (optional sixth argument; legacy remains the default)
+%   'kasper_2017_style': Historical mean(a)/std(a), where a is the
+%       contrast-adjusted, filtered/whitened series from spm_write_residuals.
+%       Retaining the intercept here does not preserve a flat baseline:
+%       K*W*ones can vary over time and enter std(a). A negative gain need
+%       not indicate increased GLM residual variance. Existing filenames
+%       and numerical behavior are retained for reproducibility.
+%   'zhai_afni_style': mean(preGLM signal)/std(unwhitened GLM residuals).
+%       Fits the selected nuisance columns AND session constants, using
+%       SPM's existing K and W. Removes the fitted baseline before computing
+%       residual SD, and obtains the signal mean separately from the input.
+%       No model-specific residual-DoF adjustment is applied to this SD.
+%       Adopts Zhai's metric with SPM estimates, NOT AFNI's ARMA estimation.
+%       Unwhitened residuals are explicitly chosen (AFNI -Rerrts style);
+%       the paper does not identify its exact residual output option.
+%   'corbin_spm_style': Mean-signal t-score c0'*beta / sqrt(ResMS*Vc),
+%       with Vc = c0'*Bcov*c0 and ResMS = residual SS / tr(R*V), as in SPM.
+%       c0 averages session intercepts, weighted by their scan counts.
+%       This measures estimation precision, not conventional mean/SD tSNR.
+%       Residual DoF and design/temporal covariance account for uncertainty;
+%       this is NOT an AIC/BIC/Bayesian model-complexity penalty. Added
+%       regressors may reduce this score despite explaining more variance.
+%       The intercept interpretation depends on nuisance-regressor centering.
+%
+%   For BOTH new methods, iC selects the nuisance model to fit (not just a
+%   contribution subtracted using the full-model beta). With doInvert=true,
+%   iC must be an F-contrast selecting whole columns; with doInvert=false,
+%   its null-model columns are fitted (e.g. an existing 'All but:' contrast).
+%   Session constants are always included. iC=0 means constants only with
+%   the same temporal filter; iC=NaN fits the complete design. Ratios use
+%   these same rules for iCForRatio. No ReML re-estimation is performed:
+%   K, W, covariance and mask are held fixed within the input SPM model.
+%   New methods do not create contrasts or residual-image files, irrespective
+%   of doSaveNewContrasts. Outputs are recomputed and method-tagged so they
+%   cannot reuse another method's maps. Non-estimable means are rejected.
+%   Neither new metric guarantees monotonic gains: GLS minimizes weighted
+%   residual SS, not ordinary unwhitened SD; Corbin additionally uses the
+%   standard error. Compare identical scans/masks and assess signal retention.
+%
+% REFERENCES
+%   Kasper et al. (2017): https://doi.org/10.1016/j.jneumeth.2016.10.019
+%   Corbin et al. (2018), Eqs. 4-7: https://doi.org/10.1002/hbm.24218
+%   Zhai et al. (2026), Sec. 2.3.4.1: https://doi.org/10.1002/hbm.70561
+%   See docs/tsnr_assessment.md for definitions and comparison examples.
+%
+%   The LEGACY method executes the following steps:
 %   1.  Compute F-Contrasts of the kind "All-but-selected regressors"
 %      	run spm_write_residuals to retrieve Y-Yc = Y0 + e
 %       (note that roles of Y0 and Yc are swapped compared to in spm_spm,
@@ -27,8 +73,9 @@ function [tSnrImage, fileTsnr, tSnrRatioImage, fileTsnrRatio] = ...
 %           iC = 0 computes tSNR of the raw image time series after
 %               pre-whitening and filtering, but without any model
 %               confound regressors removed. (default)
-%           iC = NaN computes tSNR after removing the full model (including
-%               the mean), and is therefore equivalent to sqrt(1/ResMS)
+%           iC = NaN removes the full model, including its mean. In the
+%               legacy method this is mean(residual)/std(residual), NOT
+%               sqrt(1/ResMS); its numerator can be near zero.
 %   iCForRatio
 %           For computation of relative tSNR.
 %           Contrast index whose tSNR image should be used as a
@@ -94,6 +141,18 @@ end
 
 if nargin < 5
     doSaveNewContrasts = false;
+end
+
+if nargin < 6 || isempty(method)
+    method = 'kasper_2017_style';
+end
+method = validatestring(method, ...
+    {'kasper_2017_style', 'corbin_spm_style', 'zhai_afni_style'}, ...
+    mfilename, 'method');
+if ~strcmp(method, 'kasper_2017_style')
+    [tSnrImage, fileTsnr, tSnrRatioImage, fileTsnrRatio] = ...
+        tapas_physio_compute_tsnr_glm(SPM, iC, iCForRatio, doInvert, method);
+    return;
 end
 
 
