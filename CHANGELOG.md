@@ -4,6 +4,12 @@ RELEASE INFORMATION
 Current Release
 ---------------
 
+### Unreleased
+- Add opt-in `corbin_spm_style` mean-signal sensitivity and `zhai_afni_style`
+  residual tSNR assessment to the SPM tSNR and gains functions. Retain
+  `kasper_2017_style` as the legacy default. Document baseline handling,
+  fixed-covariance subset fits and the interpretation of negative gains.
+
 *Current version: PhysIO Toolbox Release R2025a, v9.1.0*
 
 March 17th, 2026

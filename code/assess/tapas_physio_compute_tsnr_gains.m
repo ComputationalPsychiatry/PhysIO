@@ -1,7 +1,7 @@
 function [tSnrImageArray, fileTsnrArray, ...
             tSnrRatioImageArray, fileTsnrRatioArray ] = ...
     tapas_physio_compute_tsnr_gains(physio, SPM, indexContrastForSnrRatio, ...
-    namesPhysContrasts)
+    namesPhysContrasts, method)
 % Computes tSNR gains through physiological noise correction for all
 % confound regressor sets modelled, after estimation of the SPM-GLM
 %
@@ -16,6 +16,14 @@ function [tSnrImageArray, fileTsnrArray, ...
 %   indexContrastForSnrRatio
 %               contrast id for comparison to get relative tSNR values
 %               default: 0 (raw time series after filtering/pre-whitening)
+%               For the new methods, 0 means the filtered baseline-only fit.
+%               Use a motion F-contrast index for gains relative to motion;
+%               leave [] to produce metric maps without ratio maps.
+%   method      'kasper_2017_style' (default, legacy), 'corbin_spm_style',
+%               or 'zhai_afni_style'. See tapas_physio_compute_tsnr_spm for
+%               the definitions and their different uncertainty treatment.
+%               Ratios are multiplicative: 1.1 means a 10 percent gain.
+%               Corbin ratios compare mean-signal t-scores, not mean/SD tSNR.
 % OUT
 %   fileTsnrGainArray
 %               cell(nPhysioSets,1) of nii-filenames holding tSNR gain
@@ -54,6 +62,11 @@ end
 if nargin < 4
     namesPhysContrasts = tapas_physio_get_contrast_names_default();
 end
+if nargin < 5 || isempty(method)
+    method = 'kasper_2017_style';
+end
+method = validatestring(method, ...
+    {'kasper_2017_style', 'corbin_spm_style', 'zhai_afni_style'});
 
 % load physio-variable, if filename given
 if ~isstruct(physio)
@@ -109,13 +122,20 @@ for c = 1:nContrasts
         indContrast = tapas_physio_check_get_xcon_index(SPM, ...
             namesPhysContrasts{c});
     end
+    if ~strcmp(method, 'kasper_2017_style')
+        % New methods fit column subsets directly. Both numerator and
+        % reference therefore use the original nuisance-selecting contrasts.
+        indContrast = tapas_physio_check_get_xcon_index(SPM, namesPhysContrasts{c});
+        doComputeInvertedContrast = true;
+        doSaveNewContrasts = false;
+    end
     
     if indContrast > 0
         % if contrast exist, compute tSNR and save it!
         [tSnrImageArray{c}, fileTsnrArray{c}, ...
             tSnrRatioImageArray{c}, fileTsnrRatioArray{c}] = ...
             tapas_physio_compute_tsnr_spm(SPM, indContrast, ...
-            indexContrastForSnrRatio, doComputeInvertedContrast, doSaveNewContrasts);
+            indexContrastForSnrRatio, doComputeInvertedContrast, doSaveNewContrasts, method);
         
         % rename files for better human readability
         filenameSfx = regexprep(namesPhysContrasts{c}, ' ', '_');
@@ -123,12 +143,22 @@ for c = 1:nContrasts
         fileTsnrArray{c} = regexprep(fileTsnrArray{c}, ...
             sprintf('con%04d', indContrast), filenameSfx);
         
-        fileTsnrRatioOld = fileTsnrRatioArray{c};
-        fileTsnrRatioArray{c} = regexprep(fileTsnrRatioArray{c}, ...
-            sprintf('con%04dvs%04d', indContrast, indexContrastForSnrRatio), ...
-            [filenameSfx '_vs_Raw']);
-        
         movefile(fileTsnrOld, fileTsnrArray{c});
-        movefile(fileTsnrRatioOld, fileTsnrRatioArray{c});
+        if ~isempty(indexContrastForSnrRatio)
+            if isnan(indexContrastForSnrRatio)
+                referenceName = 'FullModel';
+            elseif indexContrastForSnrRatio > 0
+                referenceName = regexprep(SPM.xCon(indexContrastForSnrRatio).name, ' ', '_');
+            elseif strcmp(method, 'kasper_2017_style')
+                referenceName = 'Raw';
+            else
+                referenceName = 'Baseline';
+            end
+            fileTsnrRatioOld = fileTsnrRatioArray{c};
+            fileTsnrRatioArray{c} = regexprep(fileTsnrRatioArray{c}, ...
+                sprintf('con%04dvs%04d', indContrast, indexContrastForSnrRatio), ...
+                [filenameSfx '_vs_' referenceName]);
+            movefile(fileTsnrRatioOld, fileTsnrRatioArray{c});
+        end
     end
 end
